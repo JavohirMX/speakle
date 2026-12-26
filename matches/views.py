@@ -797,6 +797,9 @@ def quick_match_call(request, match_id):
     if request.user not in [match.user1, match.user2]:
         messages.error(request, 'You do not have access to this match.')
         return redirect('matches:my_matches')
+    # A trial whose 24-hour answer window has passed is already over, even if
+    # nothing has swept it yet: show it as ended rather than as a live timer.
+    match = quick.expire_if_stale(match)
     mine = match.user1_keep if request.user == match.user1 else match.user2_keep
     ends_at = match.trial_ends_at
     remaining = max(0, int((ends_at - timezone.now()).total_seconds())) if ends_at else 0
@@ -828,4 +831,5 @@ def quick_match_result(request, match_id):
     match = get_object_or_404(Match, id=match_id)
     if request.user not in [match.user1, match.user2]:
         return JsonResponse({'error': 'Access denied'}, status=403)
-    return JsonResponse({'status': match.status})
+    match = quick.expire_if_stale(match)
+    return JsonResponse({'status': match.status, 'reason': match.end_reason or ''})

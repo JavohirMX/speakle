@@ -12,6 +12,10 @@ from .models import Match, QuickMatchEntry
 
 TRIAL_MINUTES = 5
 WAIT_TTL_MINUTES = 3  # a waiting entry older than this is treated as abandoned
+# How long after the trial call someone may still answer keep or skip. Past
+# this the request is closed, so a match cannot sit unanswered forever and a
+# late keep cannot activate it.
+DECISION_WINDOW = timedelta(hours=24)
 
 
 class QuickMatchError(Exception):
@@ -94,9 +98,58 @@ def poll(user):
     return None
 
 
-@transaction.atomic
+def decision_deadline(match):
+    """When an unanswered trial stops taking answers, or None if it never started."""
+    if not match.trial_ends_at:
+        return None
+    return match.trial_ends_at + DECISION_WINDOW
+
+
+def expire_if_stale(match, now=None):
+    """Close a trial whose answer window has passed. Returns the match."""
+    now = now or timezone.now()
+    if match.status != 'trial':
+        return match
+    deadline = decision_deadline(match)
+    if deadline is None or now < deadline:
+        return match
+    match.status = 'ended'
+    match.ended_at = now
+    match.end_reason = 'Quick match: no answer within 24 hours'
+    match.save(update_fields=['status', 'ended_at', 'end_reason', 'updated_at'])
+    return match
+
+
+def expire_stale_trials(now=None):
+    """Close every trial past its answer window. Returns how many were closed."""
+    now = now or timezone.now()
+    cutoff = now - DECISION_WINDOW
+    stale = Match.objects.filter(
+        status='trial', trial_ends_at__isnull=False, trial_ends_at__lt=cutoff)
+    closed = 0
+    for match in stale:
+        expire_if_stale(match, now)
+        closed += 1
+    return closed
+
+
 def decide(match, user, keep):
-    """Record a keep/skip choice. Only valid on a trial after its timer has run out."""
+    """Record a keep/skip choice. Only valid on a trial after its timer has run
+    out, and only within the 24-hour window after the call ended."""
+    match = Match.objects.get(pk=match.pk)
+    if match.status == 'trial':
+        deadline = decision_deadline(match)
+        if deadline is not None and timezone.now() >= deadline:
+            # Close it first, then refuse: the raise below must not roll the
+            # expiry back, so it happens outside the atomic block.
+            expire_if_stale(match)
+            raise QuickMatchError(
+                'This quick match expired. Requests only stay open for 24 hours.')
+    return _apply_decision(match, user, keep)
+
+
+@transaction.atomic
+def _apply_decision(match, user, keep):
     match = Match.objects.select_for_update().get(pk=match.pk)
     if match.status != 'trial':
         return match

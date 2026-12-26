@@ -59,11 +59,16 @@
             });
         });
     });
+    function endedText(reason) {
+        return reason && reason.indexOf('expired') !== -1
+            ? 'This quick match expired. Try another one.'
+            : 'Your partner skipped. On to the next one.';
+    }
     function wait() {
         var w = setInterval(function () {
             fetch("{% url 'matches:quick_match_result' match.id %}").then(r => r.json()).then(function (d) {
                 if (d.status === 'active') { clearInterval(w); msg.textContent = 'You both said keep. Find them in My Matches.'; }
-                else if (d.status === 'ended') { clearInterval(w); msg.textContent = 'Your partner skipped. On to the next one.'; }
+                else if (d.status === 'ended') { clearInterval(w); msg.textContent = endedText(d.reason); }
             });
         }, 4000);
     }
